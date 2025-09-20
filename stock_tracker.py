@@ -5,6 +5,7 @@ from twilio.rest import Client
 import os
 from dotenv import find_dotenv, load_dotenv
 import smtplib
+from email.message import EmailMessage
 
 
 dotenv_path = find_dotenv()
@@ -26,6 +27,8 @@ RECEIVER_PHONE_NUMBER = os.getenv("RECEIVER_PHONE_NUMBER")
 SENDER_EMAIL = os.getenv("SENDER_EMAIL")
 RECEIVER_EMAIL = os.getenv("RECEIVER_EMAIL")
 APP_PASSWORD = os.getenv("APP_PASSWORD")
+EMAIL_PROVIDER_HOST = os.getenv("EMAIL_PROVIDER_HOST")
+PORT = int(os.getenv("PORT"))
 
 
 
@@ -62,21 +65,26 @@ class StockTracker:
 
         response = requests.get(STOCK_DATA_ENDPOINT, params=parameters)
         response.raise_for_status()
+        data = response.json()
+
+        if "Time Series (Daily)" not in data:
+            raise ValueError("Unexpected response format")
 
         return response.json()['Time Series (Daily)']
 
 
     def generate_range_of_dates(self):
-        if int(self.range_of_days) <= 0:
-            raise "Provided number of days needs to be greater than 0"
+        days = int(self.range_of_days)
+        if days <= 0:
+            raise ValueError("Provided number of days needs to be greater than 0")
 
         elif int(self.range_of_days) == 1:
-            selected_date = date.today() - timedelta(days=int(self.range_of_days))
+            selected_date = date.today() - timedelta(days=days)
             if selected_date.weekday() == 5:
-                selected_date = date.today() - timedelta(days=int(self.range_of_days + 1))
+                selected_date = date.today() - timedelta(days=int(days + 1))
                 return selected_date.strftime("%Y-%m-%d")
             elif selected_date.weekday() == 6:
-                selected_date = date.today() - timedelta(days=int(self.range_of_days + 2))
+                selected_date = date.today() - timedelta(days=int(days + 2))
                 return selected_date.strftime("%Y-%m-%d")
             else:
                 return selected_date.strftime("%Y-%m-%d")
@@ -101,7 +109,7 @@ class StockTracker:
     def check_stock_price_changes(self):
         dates = self.generate_range_of_dates()
         raw_stock_data = self.stock_data_collection()
-        closing_prices_in_range_of_days = [round(float(raw_stock_data[date]['4. close']), 2) for date in dates]
+        closing_prices_in_range_of_days = [round(float(raw_stock_data[extraction_date]['4. close']), 2) for extraction_date in dates]
         percentage_of_price_change = round((float(raw_stock_data[dates[0]]['4. close']) / float(raw_stock_data[dates[-1]]['4. close']) - 1)*100, 2)
 
         return {"closing_prices": closing_prices_in_range_of_days, "percentage_of_change": percentage_of_price_change}
@@ -138,25 +146,28 @@ class StockTracker:
         current_value = stock_price_changes["closing_prices"][0]
         message = ""
         if percentage_of_change > 0:
-            message = (f"The price of {self.company_name} stocks are increased by {percentage_of_change}%.\n"
+            message = (f"The price of {self.company_name} stock has increased by {percentage_of_change}%.\n"
                        f"Current value is: {current_value}$.")
         elif percentage_of_change < 0:
-            message = (f"The price of {self.company_name} stocks are decreased by {percentage_of_change}%.\n"
+            message = (f"The price of {self.company_name} stock has decreased by {percentage_of_change}%.\n"
                        f"Current value is: {current_value}$.")
         else:
-            message = (f"The price of {self.company_name} stocks are on same value as before.\n"
+            message = (f"The price of {self.company_name} stock is on same value as before.\n"
                        f"Current value is: {current_value}$.")
 
         message = f"{message}\nRelated news:"
 
         related_news_message = ""
         for news in latest_news:
-            related_news_message = f"{related_news_message}\n*** News by {news["author"]} ***\n    News Title: {news["title"]}\n    Description:{news["desc"]}"
+            related_news_message += (f"\n*** News by {news["author"]} ***\n"
+                                     f"     News Title: {news["title"]}\n"
+                                     f"     Description:{news["desc"]}\n"
+                                     )
 
-        return related_news_message
+        return message + related_news_message
 
 
-    def send_notification(self):
+    def send_notification_by_whatsapp(self):
         account_sid = TWILIO_API_KEY
         auth_token = TWILIO_AUTH_TOKEN
         client = Client(account_sid, auth_token)
@@ -173,23 +184,22 @@ class StockTracker:
 
     def send_notification_by_email(self):
         message = self.generate_message()
-        with smtplib.SMTP("smtp.gmail.com", 587) as connection:
+        email = EmailMessage()
+        email["Subject"] = f"Subject:Track of {self.company_name} stock price"
+        email["From"] = SENDER_EMAIL
+        email["To"] = RECEIVER_EMAIL
+        email.set_content(message)
+
+        with smtplib.SMTP(EMAIL_PROVIDER_HOST, PORT) as connection:
             connection.starttls()
             connection.login(user=SENDER_EMAIL, password=APP_PASSWORD)
-            connection.sendmail(from_addr=SENDER_EMAIL,
-                                to_addrs=RECEIVER_EMAIL,
-                                msg=f"Subject:Track of {self.company_name} stock price\n\n"
-                                    f"{message.encode("utf-8")}")
-
-
-
-
-
+            connection.send_message(email)
 
 
 
 if __name__ == "__main__":
     stock_tracker = StockTracker("Meta Platforms Inc.", 5)
 
+    stock_tracker.send_notification_by_whatsapp()
     stock_tracker.send_notification_by_email()
 
